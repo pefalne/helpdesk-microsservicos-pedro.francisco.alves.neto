@@ -1,5 +1,8 @@
 name: Testes e segurança
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:   # botão "Run workflow" na aba Actions
 
 # O workflow só pode ler o código (privilégio mínimo)
 permissions:
