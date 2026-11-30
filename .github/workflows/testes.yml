@@ -47,8 +47,10 @@ jobs:
         run: ./scripts/teste-ponta-a-ponta.sh
       - name: Só o gateway publica porta
         run: |
-          docker compose ps --format '{{.Service}} {{.Publishers}}'
-          test "$(docker compose ps --format '{{.Service}} {{.Publishers}}' | grep -c 8000)" = 1
+          docker ps --format '{{.Names}}  {{.Ports}}'
+          # porta publicada aparece com IP (127.0.0.1:8000->8000); as internas, só "8000/tcp"
+          test "$(docker ps --format '{{.Ports}}' | grep -c -- '->')" = 1
+          docker ps --format '{{.Names}} {{.Ports}}' | grep -- '->' | grep -q gateway
       - name: Logs em caso de erro
         if: failure()
         run: docker compose logs --no-color
