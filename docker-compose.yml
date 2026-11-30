@@ -1,22 +1,177 @@
+# HelpDesk TI em microsserviços: `docker compose up --build` sobe tudo.
+# Só o gateway publica porta (8000). Serviços, bancos e fila ficam na rede interna do Docker.
+
+x-servico: &servico
+  restart: unless-stopped
+  env_file:
+    - path: .env
+      required: false
+  read_only: true
+  tmpfs: [/tmp]
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+
+x-banco: &banco
+  image: postgres:17-alpine
+  restart: unless-stopped
+  security_opt: [no-new-privileges:true]
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+    interval: 5s
+    timeout: 3s
+    retries: 10
+
 services:
-  helpdesk:
-    build: .
+  # Gera, uma única vez, o segredo do JWT e as senhas dos bancos (se não vierem do .env).
+  # Nada de segredo escrito no código ou neste arquivo.
+  segredos:
+    image: alpine:3.20
+    command:
+      - sh
+      - -c
+      - |
+        cd /segredos
+        for f in jwt db_usuarios db_inventario db_chamados db_notificacoes; do
+          [ -s $$f ] || head -c 48 /dev/urandom | base64 | tr -d '\n/+=' > $$f
+        done
+        chmod 644 *
+        echo "segredos prontos"
+    volumes: [segredos:/segredos]
+    network_mode: none
+
+  gateway:
+    <<: *servico
+    build: { context: ., dockerfile: servicos/gateway/Dockerfile }
     ports:
-      - "127.0.0.1:8000:8000"   # só acessível pelo próprio computador
-    env_file:
-      - path: .env
-        required: false
+      - "127.0.0.1:8000:8000"   # o único ponto de entrada
     environment:
+      JWT_SEGREDO_ARQUIVO: /segredos/jwt
+    volumes: [segredos:/segredos:ro]
+    networks: [borda, servicos]
+    depends_on:
+      segredos: { condition: service_completed_successfully }
+      usuarios: { condition: service_started }
+      inventario: { condition: service_started }
+      chamados: { condition: service_started }
+      notificacoes: { condition: service_started }
+
+  usuarios:
+    <<: *servico
+    build: { context: ., dockerfile: servicos/usuarios/Dockerfile }
+    environment:
+      JWT_SEGREDO_ARQUIVO: /segredos/jwt
+      DB_HOST: db-usuarios
+      DB_SENHA_ARQUIVO: /segredos/db_usuarios
+      REDIS_URL: redis://fila:6379/0
       DADOS_EXEMPLO: ${DADOS_EXEMPLO:-1}
-    volumes:
-      - dados:/dados
-    read_only: true
-    tmpfs:
-      - /tmp
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
+    volumes: [segredos:/segredos:ro]
+    networks: [servicos, dados-usuarios, eventos]
+    depends_on:
+      segredos: { condition: service_completed_successfully }
+      db-usuarios: { condition: service_healthy }
+
+  inventario:
+    <<: *servico
+    build: { context: ., dockerfile: servicos/inventario/Dockerfile }
+    environment:
+      JWT_SEGREDO_ARQUIVO: /segredos/jwt
+      DB_HOST: db-inventario
+      DB_SENHA_ARQUIVO: /segredos/db_inventario
+      DADOS_EXEMPLO: ${DADOS_EXEMPLO:-1}
+    volumes: [segredos:/segredos:ro]
+    networks: [servicos, dados-inventario]
+    depends_on:
+      segredos: { condition: service_completed_successfully }
+      db-inventario: { condition: service_healthy }
+
+  chamados:
+    <<: *servico
+    build: { context: ., dockerfile: servicos/chamados/Dockerfile }
+    environment:
+      JWT_SEGREDO_ARQUIVO: /segredos/jwt
+      DB_HOST: db-chamados
+      DB_SENHA_ARQUIVO: /segredos/db_chamados
+      URL_USUARIOS: http://usuarios:8000
+      URL_INVENTARIO: http://inventario:8000
+      TIMEOUT_SEGUNDOS: ${TIMEOUT_SEGUNDOS:-2}
+      REDIS_URL: redis://fila:6379/0
+      DADOS_EXEMPLO: ${DADOS_EXEMPLO:-1}
+    volumes: [segredos:/segredos:ro]
+    networks: [servicos, dados-chamados, eventos]
+    depends_on:
+      segredos: { condition: service_completed_successfully }
+      db-chamados: { condition: service_healthy }
+
+  notificacoes:
+    <<: *servico
+    build: { context: ., dockerfile: servicos/notificacoes/Dockerfile }
+    environment:
+      JWT_SEGREDO_ARQUIVO: /segredos/jwt
+      DB_HOST: db-notificacoes
+      DB_SENHA_ARQUIVO: /segredos/db_notificacoes
+      REDIS_URL: redis://fila:6379/0
+    volumes: [segredos:/segredos:ro]
+    networks: [servicos, dados-notificacoes, eventos]
+    depends_on:
+      segredos: { condition: service_completed_successfully }
+      db-notificacoes: { condition: service_healthy }
+
+  fila:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]   # guarda a fila em disco
+    volumes: [fila:/data]
+    networks: [eventos]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  db-usuarios:
+    <<: *banco
+    environment: { POSTGRES_USER: usuarios, POSTGRES_DB: usuarios, POSTGRES_PASSWORD_FILE: /segredos/db_usuarios }
+    volumes: [banco-usuarios:/var/lib/postgresql/data, segredos:/segredos:ro]
+    networks: [dados-usuarios]
+    depends_on: { segredos: { condition: service_completed_successfully } }
+
+  db-inventario:
+    <<: *banco
+    environment: { POSTGRES_USER: inventario, POSTGRES_DB: inventario, POSTGRES_PASSWORD_FILE: /segredos/db_inventario }
+    volumes: [banco-inventario:/var/lib/postgresql/data, segredos:/segredos:ro]
+    networks: [dados-inventario]
+    depends_on: { segredos: { condition: service_completed_successfully } }
+
+  db-chamados:
+    <<: *banco
+    environment: { POSTGRES_USER: chamados, POSTGRES_DB: chamados, POSTGRES_PASSWORD_FILE: /segredos/db_chamados }
+    volumes: [banco-chamados:/var/lib/postgresql/data, segredos:/segredos:ro]
+    networks: [dados-chamados]
+    depends_on: { segredos: { condition: service_completed_successfully } }
+
+  db-notificacoes:
+    <<: *banco
+    environment: { POSTGRES_USER: notificacoes, POSTGRES_DB: notificacoes, POSTGRES_PASSWORD_FILE: /segredos/db_notificacoes }
+    volumes: [banco-notificacoes:/var/lib/postgresql/data, segredos:/segredos:ro]
+    networks: [dados-notificacoes]
+    depends_on: { segredos: { condition: service_completed_successfully } }
+
+# Cada banco fica numa rede só dele, junto com o seu serviço: o Chamados não
+# consegue nem enxergar o banco de Usuários. "internal" = sem saída para fora.
+networks:
+  borda: {}
+  servicos: { internal: true }
+  eventos: { internal: true }
+  dados-usuarios: { internal: true }
+  dados-inventario: { internal: true }
+  dados-chamados: { internal: true }
+  dados-notificacoes: { internal: true }
 
 volumes:
-  dados:
+  segredos:
+  fila:
+  banco-usuarios:
+  banco-inventario:
+  banco-chamados:
+  banco-notificacoes:
