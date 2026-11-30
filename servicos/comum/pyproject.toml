@@ -1,0 +1,12 @@
+[project]
+name = "helpdesk-comum"
+version = "1.0.0"
+description = "Código comum dos serviços do HelpDesk: token, segurança HTTP, erros e saúde"
+requires-python = ">=3.11"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["helpdesk_comum"]
