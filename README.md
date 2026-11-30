@@ -2,7 +2,7 @@
 
 > 🎥 **Vídeo de demonstração:** _(link será adicionado aqui)_
 >
-> Aluno: **Pedro Francisco Alves Neto** · Arquitetura de Software · Prof. Filipe Cavalcante
+> Aluno: **Pedro Francisco Alves Neto** 01864946 4 "B" · Arquitetura de Software · Prof. Filipe Cavalcante
 
 O HelpDesk TI era um **monólito** (uma aplicação, um banco, uma implantação). Nesta versão ele foi dividido em
 **cinco serviços independentes**, cada um com o **seu próprio banco**, conversando pela rede, atrás de um
