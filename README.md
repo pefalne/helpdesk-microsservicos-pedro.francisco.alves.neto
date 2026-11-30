@@ -1,5 +1,12 @@
 # HelpDesk TI · versão em microsserviços
 
+## 🎥 Vídeo de apresentação
+
+[![Vídeo de apresentação](https://img.youtube.com/vi/54C8-XWdx6I/hqdefault.jpg)](https://youtu.be/54C8-XWdx6I)
+
+▶️ **Assista:** https://youtu.be/54C8-XWdx6I
+
+
 > 🎥 **Vídeo de demonstração:** _(link será adicionado aqui)_
 >
 > Aluno: **Pedro Francisco Alves Neto** 01864946 4 "B" · Arquitetura de Software · Prof. Filipe Cavalcante
