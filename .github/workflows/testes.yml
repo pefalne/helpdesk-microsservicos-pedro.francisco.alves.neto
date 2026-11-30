@@ -6,8 +6,17 @@ permissions:
   contents: read
 
 jobs:
-  testes:
+  # Cada serviço roda os próprios testes, separado dos outros
+  servico:
+    name: testes · ${{ matrix.servico }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        servico: [usuarios, inventario, chamados, notificacoes, gateway]
+    defaults:
+      run:
+        working-directory: servicos/${{ matrix.servico }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -15,8 +24,28 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: pip install -r requirements-dev.txt
+      - run: pip install -r requirements-dev.txt pip-audit==2.10.1
       - name: Testes (inclui testes de segurança)
         run: pytest -q
       - name: Dependências com falhas conhecidas
         run: pip-audit -r requirements.txt
+
+  # Sobe o sistema inteiro com Docker e testa pelo gateway
+  ponta-a-ponta:
+    needs: servico
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: docker compose up --build
+        run: docker compose up --build -d --wait --wait-timeout 180
+      - name: Fluxo completo pelo gateway
+        run: ./scripts/teste-ponta-a-ponta.sh
+      - name: Só o gateway publica porta
+        run: |
+          docker compose ps --format '{{.Service}} {{.Publishers}}'
+          test "$(docker compose ps --format '{{.Service}} {{.Publishers}}' | grep -c 8000)" = 1
+      - name: Logs em caso de erro
+        if: failure()
+        run: docker compose logs --no-color
