@@ -1,155 +1,179 @@
-# HelpDesk TI · versão monolítica
+# HelpDesk TI · versão em microsserviços
 
-Sistema de chamados de TI (no estilo de um GLPI simplificado), feito em **Python + FastAPI**.
-É a aplicação base da atividade de **Arquitetura de Software**: hoje ela é um **monólito**;
-a missão de cada aluno é transformá-la em **microsserviços** (veja [DESAFIO.md](DESAFIO.md)).
+> 🎥 **Vídeo de demonstração:** _(link será adicionado aqui)_
+>
+> Aluno: **Pedro Francisco Alves Neto** · Arquitetura de Software · Prof. Filipe Cavalcante
 
-## Telas do sistema
+O HelpDesk TI era um **monólito** (uma aplicação, um banco, uma implantação). Nesta versão ele foi dividido em
+**cinco serviços independentes**, cada um com o **seu próprio banco**, conversando pela rede, atrás de um
+**API Gateway**. A tela e todas as regras (SLA, transições de status e permissões por perfil) continuam iguais.
 
-![Demonstração: entrar, abrir, atribuir, resolver e fechar um chamado](docs/demo.gif)
+O enunciado está em [DESAFIO.md](DESAFIO.md), e o monólito original foi guardado em [`monolito/`](monolito/) para comparação.
 
-| Login | Painel do técnico | Chamado resolvido |
-|---|---|---|
-| ![Login](docs/01-login.png) | ![Painel](docs/02-painel.png) | ![Chamado resolvido](docs/03-chamado-resolvido.png) |
+## Arquitetura
 
-## O que o sistema faz
+```mermaid
+flowchart TB
+    Tela[Tela do HelpDesk<br/>navegador] -->|"porta 8000 (única exposta)"| GW
 
-- **Login** com e-mail e senha; cada pessoa vê e faz só o que o seu perfil permite.
-- Cadastra **usuários** e **equipamentos** (inventário de TI).
-- **Abre chamados** com prioridade e calcula o prazo de atendimento (SLA): crítica 4 h, alta 8 h, média 24 h, baixa 72 h.
-- **Atribui** chamados a técnicos, controla o **status** e aceita **comentários**.
-- Registra **notificações** quando um chamado é aberto, atribuído ou resolvido.
-- Mostra um **painel** com totais por status e chamados atrasados.
+    subgraph Docker[Rede interna do Docker]
+        GW[API Gateway<br/>confere o token, roteia, mostra a saúde]
+        GW -->|/auth, /usuarios| SU[Serviço de Usuários<br/>login e emissão do token]
+        GW -->|/ativos| SI[Serviço de Inventário]
+        GW -->|/chamados| SC[Serviço de Chamados]
+        GW -->|/notificacoes| SN[Serviço de Notificações]
 
-### Perfis e permissões
+        SC -->|"HTTP GET /usuarios/{id}<br/>timeout + disjuntor"| SU
+        SC -->|"HTTP GET /ativos/{id}<br/>timeout + disjuntor"| SI
 
-| Ação | Solicitante | Técnico | Administrador |
-|---|:-:|:-:|:-:|
-| Abrir chamado | ✅ | ✅ | ✅ |
-| Ver chamados | só os seus | todos | todos |
-| Comentar | nos seus | todos | todos |
-| Atribuir e resolver | ❌ | ✅ | ✅ |
-| Fechar ou reabrir um chamado resolvido | os seus | ✅ | ✅ |
-| Cadastrar equipamentos | ❌ | ✅ | ✅ |
-| Cadastrar usuários | ❌ | ❌ | ✅ |
+        SC -. "ChamadoAberto, ChamadoAtribuido,<br/>ChamadoResolvido (outbox)" .-> Fila[[Fila de eventos<br/>Redis]]
+        Fila -. consome .-> SN
+        SU -. limite de login .-> Fila
+
+        SU --> BU[(PostgreSQL<br/>usuarios)]
+        SI --> BI[(PostgreSQL<br/>inventario)]
+        SC --> BC[(PostgreSQL<br/>chamados)]
+        SN --> BN[(PostgreSQL<br/>notificacoes)]
+    end
+```
+
+| Serviço | Pasta | Rotas | Banco | Depende de |
+|---|---|---|---|---|
+| **Gateway** | [`servicos/gateway`](servicos/gateway) | tudo (porta 8000) + a tela | nenhum | todos (só encaminha) |
+| **Usuários** | [`servicos/usuarios`](servicos/usuarios) | `/auth/*`, `/usuarios/*` | `db-usuarios` | Redis (opcional) |
+| **Inventário** | [`servicos/inventario`](servicos/inventario) | `/ativos/*` | `db-inventario` | ninguém |
+| **Chamados** | [`servicos/chamados`](servicos/chamados) | `/chamados/*` | `db-chamados` | Usuários e Inventário (HTTP), fila (eventos) |
+| **Notificações** | [`servicos/notificacoes`](servicos/notificacoes) | `/notificacoes` | `db-notificacoes` | fila (eventos) |
+| Comum | [`servicos/comum`](servicos/comum) | biblioteca, não é serviço | nenhum | nenhum |
+
+Cada pasta de serviço tem o seu `Dockerfile`, `requirements.txt` e `tests/`, e sobe sozinha
+(por exemplo, `docker compose up --build inventario`).
 
 ## Como rodar
 
-**Com Docker**
+Precisa só do Docker:
 
 ```bash
 docker compose up --build
 ```
 
-**Sem Docker** (Python 3.11 ou mais novo)
+Abra **http://localhost:8000** e entre com uma das contas abaixo (senha `Helpdesk2026`).
+
+| E-mail | Perfil |
+|---|---|
+| `admin@empresa.com` | Administrador |
+| `carla@empresa.com` / `diego@empresa.com` | Técnicos |
+| `ana@empresa.com` / `bruno@empresa.com` | Solicitantes |
+
+Não é preciso criar `.env`: na primeira subida, o contêiner `segredos` gera o segredo do JWT e as senhas dos bancos.
+Para definir os seus, copie `.env.example` para `.env` (o `JWT_SEGREDO` do `.env` tem prioridade).
+
+### Comandos úteis (os mesmos do vídeo)
 
 ```bash
-pip install -r requirements-dev.txt
-uvicorn app.main:app --reload
+docker compose ps                         # todos os contêineres e a saúde de cada um
+curl localhost:8000/saude                 # o gateway mostra quais serviços estão no ar
+curl -i localhost:8000/chamados           # sem token → 401
+./scripts/teste-ponta-a-ponta.sh          # fluxo completo pelo gateway, com permissões e eventos
+docker compose stop inventario            # derruba o Inventário…
+curl localhost:8000/saude                 # …"degradado", inventario "fora do ar"
+docker compose start inventario           # …e volta
+docker volume ls | grep banco             # um volume de banco por serviço
+docker compose logs -f chamados           # logs com o X-Request-ID de cada requisição
 ```
 
-Depois abra:
+### Testes
 
-- Tela do HelpDesk: http://localhost:8000
-- Documentação da API (Swagger): http://localhost:8000/docs (clique em **Authorize** e cole o token do login)
-
-### Contas de acesso
-
-Não é preciso criar conta: o sistema já começa com estes usuários.
-Todos usam a senha **`Helpdesk2026`**.
-
-| E-mail | Perfil | O que pode fazer |
-|---|---|---|
-| `admin@empresa.com` | Administrador | Tudo, inclusive cadastrar usuários |
-| `carla@empresa.com` | Técnica | Ver todos os chamados, atribuir, resolver e cadastrar equipamentos |
-| `diego@empresa.com` | Técnico | O mesmo que a Carla |
-| `ana@empresa.com` | Solicitante | Abrir chamados e ver só os próprios |
-| `bruno@empresa.com` | Solicitante | O mesmo que a Ana |
-
-Dicas:
-
-- Para testar o fluxo completo (abrir, atribuir, resolver e fechar), entre como **Carla**.
-- Para testar as permissões, entre como **Ana**: ela não vê os chamados do Bruno.
-- Para trocar a senha de todas as contas, defina `SENHA_EXEMPLO` no arquivo `.env`.
-- As contas só são criadas quando o sistema sobe com `DADOS_EXEMPLO=1` (o padrão), e só na primeira vez, com o banco vazio.
-
-> Estas contas têm senha conhecida e servem só para aula. Em produção, use `DADOS_EXEMPLO=0`.
-
-### Configuração
-
-Copie `.env.example` para `.env` e ajuste. O principal é o `JWT_SEGREDO`, que assina os logins.
-O arquivo `.env` nunca deve ir para o GitHub (ele já está no `.gitignore`).
-
-## Testes
+Cada serviço tem os próprios testes (incluindo os de segurança) e roda separado:
 
 ```bash
+cd servicos/chamados
+pip install -r requirements-dev.txt
 pytest -q
 ```
 
-São 36 testes, incluindo **testes de segurança** (`tests/test_seguranca.py`): login, token falso ou vencido,
-bloqueio de tentativas, permissões por perfil, campos extras e limites de tamanho.
-A cada envio ao GitHub, os testes rodam sozinhos e o `pip-audit` confere se alguma dependência tem falha conhecida.
+| Serviço | Testes | Destaques |
+|---|---:|---|
+| Usuários | 22 | login, bloqueio após 5 senhas erradas, token falso/vencido/`alg:none`, usuário desativado, hash scrypt |
+| Inventário | 9 | permissões por perfil, token de outro segredo, validação do patrimônio |
+| Chamados | 30 | SLA, transições, **Inventário fora → 503**, **timeout**, **disjuntor**, **fila fora não perde evento**, repasse do token |
+| Notificações | 5 | evento vira aviso, evento repetido não duplica, evento inválido é ignorado, cada um vê só o seu |
+| Gateway | 21 | roteamento, 401 antes de encaminhar, 503 com serviço fora, saúde degradada, CSP da tela |
+
+No GitHub Actions ([`testes.yml`](.github/workflows/testes.yml)) cada serviço roda num job próprio, com `pip-audit`.
+Depois um job sobe **tudo** com `docker compose up --build`, roda o teste ponta a ponta e confere que só o gateway publica porta.
+
+## Decisões que tomei
+
+**1. Um banco PostgreSQL por serviço, cada um numa rede só dele.**
+Além de separar os bancos, cada banco fica numa rede Docker `internal` compartilhada **apenas** com o seu serviço.
+O Chamados não consegue nem enxergar o banco de Usuários: a regra "nenhum serviço lê o banco do outro" é garantida pela rede, não só pela disciplina.
+As chaves estrangeiras entre serviços (`solicitante_id`, `tecnico_id`, `ativo_id`) viraram números simples, conferidos pela rede no momento de abrir ou atribuir.
+
+**2. Chamadas HTTP com timeout e disjuntor (circuit breaker).**
+O Chamados chama `GET /usuarios/{id}` e `GET /ativos/{id}` com tempo limite (`TIMEOUT_SEGUNDOS`, padrão 2 s), repassando o token do usuário e o `X-Request-ID`.
+Se o serviço não responde, a resposta é **503 com mensagem clara**. Depois de 3 falhas seguidas o disjuntor "abre" por 10 s, e o Chamados responde 503 **na hora**, sem esperar o timeout de novo nem sobrecarregar quem está caído.
+O estado dos disjuntores aparece em `GET /saude` do Chamados.
+
+**3. Eventos com caixa de saída (outbox) para não perder notificação.**
+O evento é gravado na tabela `eventos_pendentes` **na mesma transação** do chamado. Uma thread envia os pendentes para a fila (Redis) a cada segundo.
+Se o Redis ou o serviço de Notificações caírem, os chamados continuam sendo abertos e os avisos chegam quando tudo voltar.
+O Notificações guarda o `id` do evento como único, então um evento entregue duas vezes não vira aviso duplicado.
+
+**4. Token conferido em todo serviço, e também no gateway.**
+O login fica só no serviço de Usuários, que assina o JWT. Todos os serviços conferem a assinatura com o mesmo segredo, sem consultar ninguém.
+O gateway confere antes de encaminhar (defesa em profundidade) e os serviços conferem de novo.
+O Usuários ainda checa no próprio banco se a conta continua ativa.
+
+**5. Segredos gerados, nunca escritos.**
+O contêiner `segredos` gera o segredo do JWT e as senhas dos 4 bancos num volume próprio, que os serviços montam só para leitura.
+O Postgres lê a senha por `POSTGRES_PASSWORD_FILE`. Não há senha no código nem no `docker-compose.yml`, e mesmo assim tudo sobe sem nenhum passo manual.
+
+**6. Biblioteca comum pequena, sem regra de negócio.**
+`servicos/comum` tem só o que precisa ser **igual** em todos: leitura do token, cabeçalhos de segurança, formato dos erros e `/saude`.
+Cada imagem instala uma cópia dela. Nenhum serviço importa código de outro serviço.
+
+**7. Limite de tentativas de login no Redis.**
+No monólito o limite ficava na memória do processo (o próprio SECURITY.md avisava o problema). Agora fica no Redis e vale mesmo com várias cópias do serviço de Usuários.
+Se o Redis cair, o serviço volta a contar na memória em vez de liberar tudo.
+
+**8. Rastreamento de ponta a ponta.**
+O gateway cria um `X-Request-ID`, que é repassado ao Chamados e dele ao Inventário/Usuários. Ele aparece no log de cada serviço e na resposta, então dá para seguir um clique da tela por todos os contêineres.
+
+**9. A tela mostra a saúde do sistema.**
+O cabeçalho da tela tem um selo para cada serviço (verde no ar, vermelho fora), vindo de `GET /saude` do gateway. Quando o Inventário cai, a pessoa vê na hora o que está fora.
+
+## O que mudou em relação ao monólito
+
+| | Monólito | Microsserviços |
+|---|---|---|
+| Implantação | uma só | cada serviço é publicado e escalado sozinho |
+| Banco | um, com chaves estrangeiras entre módulos | quatro, isolados por rede; integridade conferida pela rede |
+| Falha | se cai, cai tudo | se o Inventário cai, login, lista e painel continuam |
+| Notificação | chamada de função na mesma transação | evento assíncrono; Notificações pode cair sem afetar os chamados |
+| Chamada entre módulos | função, nanossegundos | HTTP, milissegundos, pode falhar (por isso timeout e disjuntor) |
+| Consistência | imediata | eventual nas notificações (chegam ~1 s depois) |
+| Depuração | um log | vários logs, ligados pelo `X-Request-ID` |
+| Operação | 1 contêiner | 11 contêineres, com mais memória e mais coisa para monitorar |
+
+**Ficou melhor:** isolamento de falhas, times independentes, deploy por serviço, segurança em camadas (rede, gateway e serviço).
+**Ficou mais difícil:** existe a rede no meio (latência, timeout, falha parcial), os dados estão espalhados e o ambiente é mais pesado para rodar e depurar.
 
 ## Segurança
 
-Veja o que está protegido e o que fazer antes de usar em produção em [SECURITY.md](SECURITY.md).
+Tudo o que o monólito protegia continua protegido. Veja [SECURITY.md](SECURITY.md) para a lista completa e o que mudou.
 
-## Arquitetura atual (monólito)
-
-Uma aplicação, um banco e uma implantação. O código é dividido em **módulos**, e cada módulo
-só usa a **porta pública** do outro (o arquivo `servico.py`).
-
-```mermaid
-flowchart TB
-    Tela[Tela do HelpDesk] --> API
-    subgraph API[Aplicação HelpDesk · um processo]
-        Auth[auth]
-        Usuarios[usuarios]
-        Inventario[inventario]
-        Chamados[chamados]
-        Notificacoes[notificacoes]
-        Auth -->|confere a senha| Usuarios
-        Chamados -->|chamada de função| Usuarios
-        Chamados -->|chamada de função| Inventario
-        Chamados -->|chamada de função| Notificacoes
-    end
-    API --> BD[(Banco único)]
-```
+## Estrutura
 
 ```
-app/
-├── main.py            # junta os módulos e sobe a aplicação
-├── config.py          # configurações (variáveis de ambiente)
-├── database.py        # conexão com o banco único
-├── seguranca_http.py  # cabeçalhos de segurança e limite de tamanho
-├── erros.py           # erros de negócio
-├── dados_exemplo.py   # dados iniciais (só para aula)
-├── web/               # tela: index.html, app.js, estilo.css
-├── auth/              # senhas (scrypt), tokens JWT, login, limite de tentativas
-├── usuarios/          # modelos, esquemas, repositorio, servico (público), rotas
-├── inventario/
-├── chamados/          # depende de usuarios, inventario e notificacoes
-└── notificacoes/
+servicos/
+├── comum/          # biblioteca: token, segurança HTTP, erros, /saude
+├── gateway/        # porta 8000, roteamento, tela (app/web)
+├── usuarios/       # login, JWT, usuários, limite de tentativas
+├── inventario/     # equipamentos
+├── chamados/       # regras, SLA, clientes HTTP (timeout + disjuntor), outbox de eventos
+└── notificacoes/   # consumidor da fila e avisos
+scripts/teste-ponta-a-ponta.sh
+docker-compose.yml  # 5 serviços + 4 bancos + fila + gerador de segredos
+monolito/           # versão original, para comparação
 ```
-
-Em `app/chamados/servico.py`, os comentários `# vira chamada HTTP` e `# vira evento` marcam
-os pontos que mudam quando o sistema for separado.
-
-## Rotas principais
-
-Todas exigem login, exceto `/auth/login` e `/saude`.
-
-| Método | Rota | O que faz | Quem pode |
-|---|---|---|---|
-| POST | `/auth/login` | Entra e recebe o token | Todos |
-| GET | `/auth/eu` | Dados de quem está logado | Logado |
-| POST | `/usuarios` | Cria usuário | Admin |
-| GET | `/usuarios` | Lista usuários (sem e-mail) | Logado |
-| POST / GET | `/ativos` | Cria e lista equipamentos | Técnico e admin / logado |
-| POST | `/chamados` | Abre chamado em nome de quem está logado | Logado |
-| GET | `/chamados` | Lista chamados | Logado (solicitante vê só os seus) |
-| GET | `/chamados/painel` | Totais por status e atrasados | Logado |
-| PATCH | `/chamados/{id}/atribuir` | Atribui a um técnico | Técnico e admin |
-| PATCH | `/chamados/{id}/status` | Muda o status | Técnico e admin (solicitante: fechar ou reabrir) |
-| POST | `/chamados/{id}/comentarios` | Comenta no chamado | Envolvidos |
-| GET | `/notificacoes` | Minhas notificações | Logado |

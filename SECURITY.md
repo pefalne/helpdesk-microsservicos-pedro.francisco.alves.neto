@@ -21,8 +21,12 @@ for colocar o sistema em produção.
 | SQL injection | Acesso ao banco só pelo SQLAlchemy, com parâmetros (sem SQL montado com texto). |
 | Erros que vazam detalhes | Erros de banco respondem com mensagem genérica. |
 | Dependências vulneráveis | Versões fixas, `pip-audit` no GitHub Actions a cada envio e Dependabot semanal. |
-| Contêiner | Roda como usuário sem privilégios, sistema de arquivos somente leitura, sem capacidades extras, porta exposta só em `127.0.0.1`. |
-| Segredos no código | Segredos só por variável de ambiente (`.env`, fora do Git). |
+| Contêiner | Roda como usuário sem privilégios, sistema de arquivos somente leitura, sem capacidades extras. **Só o gateway** publica porta, e só em `127.0.0.1:8000`. |
+| Segredos no código | Segredos só pelo `.env` (fora do Git) ou gerados na primeira subida pelo contêiner `segredos`, num volume montado só para leitura. Senhas dos bancos por `POSTGRES_PASSWORD_FILE`. |
+| Token em cada serviço | Todos os serviços conferem a assinatura, o emissor, a validade e o perfil do token antes de responder. O gateway confere antes de encaminhar (defesa em profundidade). |
+| Repasse de identidade | Ao chamar Usuários ou Inventário, o Chamados repassa o token do usuário (`Authorization`): o outro serviço aplica as próprias regras. |
+| Acesso ao banco de outro serviço | Cada banco fica numa rede Docker `internal` compartilhada só com o seu serviço. |
+| Serviço fora do ar | Timeout e disjuntor: resposta 503 clara, sem travar e sem expor detalhes internos. |
 
 ## Antes de usar em produção
 
@@ -30,7 +34,8 @@ for colocar o sistema em produção.
 - Rode com `DADOS_EXEMPLO=0` (os usuários de exemplo têm senha conhecida) e `DOCS=0`.
 - Coloque o sistema atrás de HTTPS (por exemplo, um proxy reverso com certificado).
 - Troque o SQLite por um banco gerenciado (PostgreSQL) com backup.
-- O limite de tentativas de login fica em memória: com várias instâncias, use um armazenamento compartilhado (Redis).
+- O limite de tentativas de login já fica no Redis (compartilhado entre instâncias). Em produção, proteja o Redis com senha/TLS.
+- Use TLS também entre os serviços (por exemplo, uma malha de serviço) se a rede interna não for confiável.
 
 ## Como relatar um problema
 
